@@ -1,0 +1,89 @@
+# The scale target. It does NOT talk to KEDA -- it just drains a list forever.
+# KEDA scales this Deployment from the outside based on how deep that list is.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "keda-redis-demo.fullname" . }}-worker-script
+  labels:
+    {{- include "keda-redis-demo.labels" . | nindent 4 }}
+data:
+  worker.sh: |
+    #!/bin/sh
+    set -eu
+    echo "[worker $HOSTNAME] draining list '$LIST_NAME' from $REDIS_ADDRESS"
+
+    REDIS_HOST="${REDIS_ADDRESS%%:*}"
+    REDIS_PORT="${REDIS_ADDRESS##*:}"
+
+    # Leave the queue untouched on shutdown. BRPOP blocks for POP_TIMEOUT at
+    # most, so the loop notices this flag within that window and exits cleanly
+    # before Kubernetes escalates SIGTERM to SIGKILL.
+    running=1
+    trap 'echo "[worker $HOSTNAME] SIGTERM, finishing current message"; running=0' TERM INT
+
+    processed=0
+    while [ "$running" -eq 1 ]; do
+      # BRPOP prints two lines on a hit (key then value) and nothing on timeout.
+      msg=$(redis-cli -h "$REDIS_HOST" -p "$REDIS_PORT" -a "$REDIS_PASSWORD" \
+              --no-auth-warning BRPOP "$LIST_NAME" "$POP_TIMEOUT" | tail -n 1)
+
+      if [ -z "$msg" ]; then
+        continue                      # idle: queue empty, nothing to do
+      fi
+
+      processed=$((processed + 1))
+      echo "[worker $HOSTNAME] processing '$msg' (#$processed)"
+      sleep "$PROCESSING_SECONDS"     # stand-in for real work
+    done
+
+    echo "[worker $HOSTNAME] exiting after $processed message(s)"
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "keda-redis-demo.fullname" . }}-worker
+  labels:
+    {{- include "keda-redis-demo.labels" . | nindent 4 }}
+spec:
+  # No `replicas:` here on purpose. KEDA creates an HPA that owns this field;
+  # setting it would fight the autoscaler, and every `helm upgrade` would stomp
+  # the live replica count back to the chart's value.
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: worker
+  template:
+    metadata:
+      labels:
+        {{- include "keda-redis-demo.labels" . | nindent 8 }}
+        app.kubernetes.io/component: worker
+    spec:
+      terminationGracePeriodSeconds: {{ .Values.worker.terminationGracePeriodSeconds }}
+      containers:
+        - name: worker
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/bin/sh", "/scripts/worker.sh"]
+          env:
+            - name: REDIS_ADDRESS
+              value: {{ include "keda-redis-demo.redisAddress" . | quote }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "keda-redis-demo.secretName" . }}
+                  key: redis_password
+            - name: LIST_NAME
+              value: {{ .Values.worker.listName | quote }}
+            - name: PROCESSING_SECONDS
+              value: {{ .Values.worker.processingSeconds | quote }}
+            - name: POP_TIMEOUT
+              value: {{ .Values.worker.popTimeoutSeconds | quote }}
+          resources:
+            {{- toYaml .Values.worker.resources | nindent 12 }}
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+      volumes:
+        - name: script
+          configMap:
+            name: {{ include "keda-redis-demo.fullname" . }}-worker-script

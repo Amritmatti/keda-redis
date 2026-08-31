@@ -1,0 +1,62 @@
+{{- if .Values.keda.enabled }}
+# The KEDA wiring. Two objects:
+#   TriggerAuthentication -- lets the KEDA operator authenticate to Redis.
+#   ScaledObject          -- binds the redis trigger to the worker Deployment.
+# Applying these requires the KEDA CRDs to already exist in the cluster.
+apiVersion: keda.sh/v1alpha1
+kind: TriggerAuthentication
+metadata:
+  name: {{ include "keda-redis-demo.fullname" . }}-redis-auth
+  labels:
+    {{- include "keda-redis-demo.labels" . | nindent 4 }}
+spec:
+  secretTargetRef:
+    - parameter: password
+      name: {{ include "keda-redis-demo.secretName" . }}
+      key: redis_password
+---
+apiVersion: keda.sh/v1alpha1
+kind: ScaledObject
+metadata:
+  name: {{ include "keda-redis-demo.fullname" . }}-worker
+  labels:
+    {{- include "keda-redis-demo.labels" . | nindent 4 }}
+spec:
+  scaleTargetRef:
+    apiVersion: apps/v1
+    kind: Deployment
+    name: {{ include "keda-redis-demo.fullname" . }}-worker
+
+  pollingInterval: {{ .Values.keda.pollingInterval }}
+  cooldownPeriod: {{ .Values.keda.cooldownPeriod }}
+  minReplicaCount: {{ .Values.keda.minReplicaCount }}
+  maxReplicaCount: {{ .Values.keda.maxReplicaCount }}
+
+  {{- if .Values.keda.fallback.enabled }}
+  fallback:
+    failureThreshold: {{ .Values.keda.fallback.failureThreshold }}
+    replicas: {{ .Values.keda.fallback.replicas }}
+  {{- end }}
+
+  advanced:
+    # On `helm uninstall` the Deployment goes back to its pre-KEDA replica count
+    # instead of being left frozen at whatever the last scaling decision was.
+    restoreToOriginalReplicaCount: true
+    horizontalPodAutoscalerConfig:
+      behavior:
+        {{- toYaml .Values.keda.behavior | nindent 8 }}
+
+  triggers:
+    - type: redis
+      metadata:
+        address: {{ include "keda-redis-demo.redisAddress" . | quote }}
+        listName: {{ .Values.worker.listName | quote }}
+        # Average target depth PER REPLICA, not a total.
+        listLength: {{ .Values.keda.listLength | quote }}
+        # Depth that lifts the Deployment off zero.
+        activationListLength: {{ .Values.keda.activationListLength | quote }}
+        enableTLS: "false"
+        databaseIndex: "0"
+      authenticationRef:
+        name: {{ include "keda-redis-demo.fullname" . }}-redis-auth
+{{- end }}

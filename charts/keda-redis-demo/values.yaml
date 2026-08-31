@@ -1,0 +1,88 @@
+# ---------------------------------------------------------------------------
+# keda-redis-demo
+#
+# A producer pushes jobs onto a Redis list; a worker pops them one at a time.
+# KEDA watches the DEPTH OF THAT LIST and scales the worker Deployment between
+# minReplicaCount and maxReplicaCount -- including all the way to zero when the
+# queue drains. Nothing here scales on CPU or memory.
+# ---------------------------------------------------------------------------
+
+# Both workloads use the stock public redis image (redis-cli is the worker),
+# so there is nothing to build and no registry pull secret to configure.
+image:
+  repository: redis
+  tag: "7-alpine"
+  pullPolicy: IfNotPresent
+
+redis:
+  enabled: true            # set false to point the demo at an external Redis
+  # Consumed by the worker, the producer AND KEDA's scaler. If redis.enabled is
+  # false, set this to your own host:port and supply the password below.
+  address: ""              # "" => <release>-redis:6379 (in-cluster)
+  password: "keda-demo-password"
+  persistence: false       # demo only: an emptyDir is fine, a restart loses the queue
+  resources:
+    requests: { cpu: "50m",  memory: "64Mi" }
+    limits:   { cpu: "250m", memory: "256Mi" }
+
+worker:
+  # The Redis list the worker drains. KEDA polls the length of this exact key.
+  listName: "jobs"
+  # Seconds of simulated work per message. This is the knob that makes the demo
+  # legible: the slower a single worker is, the deeper the backlog grows and the
+  # harder KEDA has to scale to keep up.
+  processingSeconds: 3
+  # BRPOP block timeout. Keep it well under terminationGracePeriodSeconds so a
+  # worker being scaled down exits promptly instead of being SIGKILLed.
+  popTimeoutSeconds: 5
+  terminationGracePeriodSeconds: 20
+  resources:
+    requests: { cpu: "50m",  memory: "64Mi" }
+    limits:   { cpu: "200m", memory: "128Mi" }
+
+keda:
+  enabled: true
+  # --- the scaling policy -------------------------------------------------
+  # Target AVERAGE queue depth per replica. KEDA's desired replica count is
+  # ceil(listLength / listLength_target), clamped to [min,max]. With a target of
+  # 5 and 100 queued jobs it asks for 20 and gets clamped to maxReplicaCount.
+  listLength: "5"
+  # Queue depth that wakes the Deployment from zero. 0 means "any single job".
+  activationListLength: "0"
+
+  minReplicaCount: 0       # 0 = scale-to-zero, the headline KEDA behaviour
+  maxReplicaCount: 10
+
+  # Demo-tuned for a visible reaction. Production defaults are 30 / 300.
+  pollingInterval: 5       # how often KEDA reads the list length
+  cooldownPeriod: 30       # idle time before the last replica is removed
+
+  # If KEDA cannot reach Redis this many times in a row, hold at `replicas`
+  # rather than letting the workload collapse to zero on a scaler outage.
+  fallback:
+    enabled: true
+    failureThreshold: 3
+    replicas: 1
+
+  # Scale up fast, scale down deliberately -- otherwise replicas flap as the
+  # queue drains. Applies to 1->N only; KEDA itself owns the 0->1 transition.
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies:
+        - type: Percent
+          value: 100
+          periodSeconds: 15
+    scaleDown:
+      stabilizationWindowSeconds: 60
+      policies:
+        - type: Percent
+          value: 50
+          periodSeconds: 30
+
+# One-shot Job that LPUSHes `count` messages, for `helm upgrade --set producer...`.
+# scripts/load.sh does the same thing without a release bump; prefer that for
+# repeated bursts.
+producer:
+  enabled: false
+  count: 100

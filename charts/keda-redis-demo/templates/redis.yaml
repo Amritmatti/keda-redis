@@ -1,0 +1,93 @@
+# Redis: the queue itself, plus the one Secret that the worker, the producer and
+# KEDA's scaler all read the password from.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "keda-redis-demo.secretName" . }}
+  labels:
+    {{- include "keda-redis-demo.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+  # Key name matters: templates/scaledobject.yaml maps it into KEDA's
+  # TriggerAuthentication, which is how the scaler authenticates to Redis.
+  redis_password: {{ .Values.redis.password | quote }}
+{{- if .Values.redis.enabled }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "keda-redis-demo.fullname" . }}-redis
+  labels:
+    {{- include "keda-redis-demo.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: redis
+  ports:
+    - name: redis
+      port: 6379
+      targetPort: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "keda-redis-demo.fullname" . }}-redis
+  labels:
+    {{- include "keda-redis-demo.labels" . | nindent 4 }}
+spec:
+  replicas: 1
+  # Recreate, not RollingUpdate: two Redis pods would briefly serve two
+  # different queues and the demo's numbers would stop adding up.
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels:
+        {{- include "keda-redis-demo.labels" . | nindent 8 }}
+        app.kubernetes.io/component: redis
+    spec:
+      containers:
+        - name: redis
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - redis-server
+            - --requirepass
+            - $(REDIS_PASSWORD)
+            - --save
+            - ""
+            - --appendonly
+            - "no"
+          env:
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "keda-redis-demo.secretName" . }}
+                  key: redis_password
+          ports:
+            - name: redis
+              containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["sh", "-c", "redis-cli -a \"$REDIS_PASSWORD\" --no-auth-warning ping | grep -q PONG"]
+            initialDelaySeconds: 3
+            periodSeconds: 5
+          livenessProbe:
+            tcpSocket:
+              port: 6379
+            initialDelaySeconds: 10
+            periodSeconds: 15
+          resources:
+            {{- toYaml .Values.redis.resources | nindent 12 }}
+          volumeMounts:
+            - name: data
+              mountPath: /data
+      volumes:
+        - name: data
+          emptyDir: {}
+{{- end }}

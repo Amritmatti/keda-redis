@@ -1,0 +1,21 @@
+{{ .Chart.Name }} installed as "{{ .Release.Name }}" in namespace {{ .Release.Namespace }}.
+
+  queue      : redis list "{{ .Values.worker.listName }}" on {{ include "keda-redis-demo.redisAddress" . }}
+  scaling    : {{ .Values.keda.minReplicaCount }}..{{ .Values.keda.maxReplicaCount }} replicas, target {{ .Values.keda.listLength }} queued job(s) per replica
+  poll every : {{ .Values.keda.pollingInterval }}s   cooldown: {{ .Values.keda.cooldownPeriod }}s
+
+1. Watch the autoscaler (leave this running in its own terminal):
+
+     kubectl get scaledobject,hpa,deploy -n {{ .Release.Namespace }} -w
+
+2. Push a burst of work:
+
+     ./scripts/load.sh 100
+
+3. Expected: within ~{{ .Values.keda.pollingInterval }}s the worker leaves zero and climbs toward
+   min(ceil(depth / {{ .Values.keda.listLength }}), {{ .Values.keda.maxReplicaCount }}). Once the list drains it returns to
+   {{ .Values.keda.minReplicaCount }} after the {{ .Values.keda.cooldownPeriod }}s cooldown.
+
+   Current depth at any time:
+
+     ./scripts/load.sh depth

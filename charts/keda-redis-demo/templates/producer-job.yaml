@@ -1,0 +1,53 @@
+{{- if .Values.producer.enabled }}
+# Optional burst generator. Named per-revision because a Job's spec is immutable
+# -- reusing one name would make the second `helm upgrade` fail. For repeated
+# bursts without bumping the release, use scripts/load.sh instead.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ include "keda-redis-demo.fullname" . }}-producer-r{{ .Release.Revision }}
+  labels:
+    {{- include "keda-redis-demo.labels" . | nindent 4 }}
+spec:
+  ttlSecondsAfterFinished: 300
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        {{- include "keda-redis-demo.labels" . | nindent 8 }}
+        app.kubernetes.io/component: producer
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: producer
+          image: "{{ .Values.image.repository }}:{{ .Values.image.tag }}"
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -eu
+              HOST="${REDIS_ADDRESS%%:*}"
+              PORT="${REDIS_ADDRESS##*:}"
+              echo "pushing $COUNT message(s) onto '$LIST_NAME'"
+              i=1
+              while [ "$i" -le "$COUNT" ]; do
+                redis-cli -h "$HOST" -p "$PORT" -a "$REDIS_PASSWORD" --no-auth-warning \
+                  LPUSH "$LIST_NAME" "job-$i" > /dev/null
+                i=$((i + 1))
+              done
+              echo "queue depth is now $(redis-cli -h "$HOST" -p "$PORT" \
+                -a "$REDIS_PASSWORD" --no-auth-warning LLEN "$LIST_NAME")"
+          env:
+            - name: REDIS_ADDRESS
+              value: {{ include "keda-redis-demo.redisAddress" . | quote }}
+            - name: REDIS_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "keda-redis-demo.secretName" . }}
+                  key: redis_password
+            - name: LIST_NAME
+              value: {{ .Values.worker.listName | quote }}
+            - name: COUNT
+              value: {{ .Values.producer.count | quote }}
+{{- end }}

@@ -1,0 +1,10 @@
+apiVersion: v2
+name: keda-redis-demo
+description: Event-driven autoscaling of a Redis list worker with KEDA — scales 0..N on queue depth, not CPU.
+type: application
+version: 0.1.0
+appVersion: "1.0"
+keywords:
+  - keda
+  - autoscaling
+  - redis
