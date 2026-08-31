@@ -13,11 +13,19 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ .Chart.Name }}-{{ .Chart.Version }}
 {{- end -}}
 
+{{/*
+Redis address, FULLY QUALIFIED on purpose.
+
+The KEDA operator runs in its own namespace (usually "keda") and resolves this
+string from there, not from the workload's namespace -- a short "demo-redis"
+resolves for the worker but gives the operator NXDOMAIN, and the ScaledObject
+never gets its HPA. One FQDN is correct from both places.
+*/}}
 {{- define "keda-redis-demo.redisAddress" -}}
 {{- if .Values.redis.address -}}
 {{- .Values.redis.address -}}
 {{- else -}}
-{{- printf "%s-redis:6379" (include "keda-redis-demo.fullname" .) -}}
+{{- printf "%s-redis.%s.svc.cluster.local:6379" (include "keda-redis-demo.fullname" .) .Release.Namespace -}}
 {{- end -}}
 {{- end -}}
 

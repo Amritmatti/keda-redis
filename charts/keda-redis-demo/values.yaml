@@ -16,9 +16,11 @@ image:
 
 redis:
   enabled: true            # set false to point the demo at an external Redis
-  # Consumed by the worker, the producer AND KEDA's scaler. If redis.enabled is
-  # false, set this to your own host:port and supply the password below.
-  address: ""              # "" => <release>-redis:6379 (in-cluster)
+  # Consumed by the worker, the producer AND KEDA's scaler. Leave empty to use
+  # the in-cluster Redis this chart deploys. If you override it, give a FULLY
+  # QUALIFIED host:port -- the KEDA operator resolves this from its own
+  # namespace, so a short service name will not resolve for it.
+  address: ""              # "" => <release>-redis.<namespace>.svc.cluster.local:6379
   password: "keda-demo-password"
   persistence: false       # demo only: an emptyDir is fine, a restart loses the queue
   resources:
